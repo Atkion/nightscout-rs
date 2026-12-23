@@ -88,8 +88,11 @@ impl NightscoutClient {
 
     /// POST: Retries once after a 401. 400 means
     /// dedup hit, and is treated as success.
+    ///
+    /// Treatments are also given a `syncIdentifier`; see [`with_sync_identifier`].
     pub fn post_document<T: Serialize>(&self, collection: &str, doc: &T) -> Result<()> {
         let url = format!("{}api/v3/{}", self.base_url, collection);
+        let doc = &with_sync_identifier(collection, doc)?;
 
         let bearer_first = self
             .bearer()
@@ -241,6 +244,26 @@ impl NightscoutClient {
     }
 }
 
+/// Serialize `doc`, copying a treatment's `identifier` to `syncIdentifier`.
+///
+/// Nocturne ignores `identifier` and keys treatments on `syncIdentifier`, the
+/// field the iOS Loop app sends. Without it, re-POSTing a treatment whose
+/// content changed stores a second copy, and the treatment can't be read,
+/// patched, or deleted by its identifier. Nightscout just stores the field.
+fn with_sync_identifier<T: Serialize>(collection: &str, doc: &T) -> Result<Value> {
+    let mut doc = serde_json::to_value(doc).context("serializing document")?;
+    if collection == "treatments"
+        && let Some(fields) = doc.as_object_mut()
+        && let Some(identifier) = fields
+            .get("identifier")
+            .filter(|id| id.is_string())
+            .cloned()
+    {
+        fields.entry("syncIdentifier").or_insert(identifier);
+    }
+    Ok(doc)
+}
+
 /// Detect Nightscout's "this identifier exists, with conflicting immutable
 /// fields" 400 response. Treated as a successful dedup.
 fn is_immutable_field_dedup(body: &str) -> bool {
@@ -315,6 +338,26 @@ enum PostOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn treatments_carry_their_identifier_as_sync_identifier() {
+        let doc = serde_json::json!({"identifier": "meal-1", "carbs": 20});
+        assert_eq!(
+            with_sync_identifier("treatments", &doc).unwrap(),
+            serde_json::json!({"identifier": "meal-1", "syncIdentifier": "meal-1", "carbs": 20})
+        );
+        assert_eq!(with_sync_identifier("entries", &doc).unwrap(), doc);
+    }
+
+    #[test]
+    fn sync_identifier_is_left_alone_when_set_or_unknown() {
+        for doc in [
+            serde_json::json!({"identifier": "meal-1", "syncIdentifier": "other"}),
+            serde_json::json!({"carbs": 20}),
+        ] {
+            assert_eq!(with_sync_identifier("treatments", &doc).unwrap(), doc);
+        }
+    }
 
     #[test]
     fn immutable_field_dedup_matches_legacy_substring() {

@@ -41,6 +41,18 @@ impl NightscoutClient {
             .with_context(|| format!("decoding Nightscout documents from {url}"))
     }
 
+    /// Whether `api/v3/{collection}/{identifier}` names a stored document.
+    pub fn document_exists(&self, collection: &str, identifier: &str) -> Result<bool> {
+        let url = self.document_url(collection, identifier);
+        let resp = self
+            .send_with_reauth(|bearer| self.http.get(&url).bearer_auth(bearer))
+            .with_context(|| format!("GET {url}"))?;
+        if matches!(resp.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
+            return Ok(false);
+        }
+        require_success(resp, "GET", &url).map(|_| true)
+    }
+
     /// PATCH `api/v3/{collection}/{identifier}` with the given fields.
     ///
     /// Unlike re-POSTing a document, this can change one that another app
